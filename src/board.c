@@ -67,7 +67,12 @@ static int box_complete(const Board *b, int r, int c)
     return b->hlines[r][c] && b->hlines[r + 1][c] &&
            b->vlines[r][c] && b->vlines[r][c + 1];
 }
-
+// counts the drawn sides of a box, used by the bot
+int board_box_sides(const Board *b, int r, int c)
+{
+    return b->hlines[r][c] + b->hlines[r + 1][c] +
+           b->vlines[r][c] + b->vlines[r][c + 1];
+}
 //gives box (r,c) to the player if its closed and still free
 //tthe bound check is needed bc lines on the edge only have one box next to them
 static int try_claim(Board *b, int r, int c, char player)
