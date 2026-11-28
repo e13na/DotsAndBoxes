@@ -22,6 +22,8 @@
 #define _POSIX_C_SOURCE 200809L   // so we can use setenv
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
+#include <unistd.h>
 #include <ncurses.h>
 #include "ui.h"
 #include "game.h"
@@ -745,8 +747,19 @@ static void fix_term(void)
 {
     const char *term = getenv("TERM");
     const char *prog = getenv("TERM_PROGRAM");   // set by the mac terminal, iterm, vs code
+    const char *tty = ttyname(STDIN_FILENO);     // which screen we are running on
 
-    // alpine's console sometimes starts our game without TERM set
+    // alpine's real text console is /dev/tty1, /dev/tty2... it can do colors,
+    // but when alpine starts our game at boot it sometimes says "vt102" or
+    // nothing at all, and then ncurses thinks there are no colors. so on
+    // those screens we always say "linux", which is the right name for them
+    if (!prog && tty != NULL && strncmp(tty, "/dev/tty", 8) == 0 &&
+        isdigit((unsigned char)tty[8])) {
+        setenv("TERM", "linux", 1);
+        return;
+    }
+
+    // no TERM at all, we guess
     if (term == NULL || term[0] == '\0') {
         setenv("TERM", prog ? "xterm-256color" : "linux", 1);
         return;
