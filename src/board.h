@@ -44,6 +44,9 @@ MoveResult board_draw_line(Board *b, int r1, int c1, int r2, int c2,
                            char player, int *completed);
 
 int board_count(const Board *b, char player);
+// how many of the 4 sides of box (r,c) are drawn (0 to 4)
+// the bot uses this to know which boxes are about to be closed
+int board_box_sides(const Board *b, int r, int c);
 int board_is_full(const Board *b);  //1 when all boxes are taken
 
 #endif
