@@ -56,20 +56,28 @@ static int boxes_closed_by(const Board *b, const Move *m)
     return done;
 }
 
-// 1 if after drawing this line some free box has 3 sides,
-// meaning the other player can close it on their turn
+// how many free boxes have exactly 3 sides (the other player could close them)
+static int open_boxes(const Board *b)
+{
+    int r, c, count = 0;
+    for (r = 0; r < BOX_ROWS; r++)
+        for (c = 0; c < BOX_COLS; c++)
+            if (b->boxes[r][c] == ' ' && board_box_sides(b, r, c) == 3)
+                count++;
+    return count;
+}
+
+// 1 if this line gives a box its 3rd side, meaning the other player can
+// close it on their turn. we compare before and after the line, so a box
+// that ALREADY had 3 sides (one the other player left for us) doesnt count,
+// otherwise the bot thinks every line is dangerous and stops taking boxes
 static int gives_away_box(const Board *b, const Move *m)
 {
     Board copy = *b;
-    int done, r, c;
+    int done;
 
     board_draw_line(&copy, m->r1, m->c1, m->r2, m->c2, 'X', &done);
-
-    for (r = 0; r < BOX_ROWS; r++)
-        for (c = 0; c < BOX_COLS; c++)
-            if (copy.boxes[r][c] == ' ' && board_box_sides(&copy, r, c) == 3)
-                return 1;
-    return 0;
+    return open_boxes(&copy) > open_boxes(b);
 }
 
 // if we play this line, how many boxes does the other player get?
@@ -181,7 +189,7 @@ static int play_out(Board copy, char me, char turn)
 void bot_choose_move(const Board *b, char me, Move *out)
 {
     Move moves[MAX_MOVES];
-    int n, i, done, score, best_score;
+    int n, i, done, score, best_score, best_done = 0;
     char other = (me == 'A') ? 'B' : 'A';
     Board copy;
 
@@ -205,8 +213,11 @@ void bot_choose_move(const Board *b, char me, Move *out)
         copy = *b;
         board_draw_line(&copy, moves[i].r1, moves[i].c1, moves[i].r2, moves[i].c2, me, &done);
         score = play_out(copy, me, done > 0 ? me : other);
-        if (score > best_score) {
+        // better score wins. on a tie we prefer a line that takes a box now,
+        // a box in our pocket is worth more than one we hope to get later
+        if (score > best_score || (score == best_score && done > best_done)) {
             best_score = score;
+            best_done = done;
             *out = moves[i];
         }
     }
