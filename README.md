@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <b>Dots and Boxes in C, with a hard-level bot and a full-screen console interface</b><br>
+  <b>Dots and Boxes in C, with a hard-level bot</b><br>
   CMPS 241 · Systems Programming · AUB · Fall 2026<br>
   Elena Neemtallah · Charbel Peter El Sebaaly
 </p>
