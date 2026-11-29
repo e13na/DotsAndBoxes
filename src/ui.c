@@ -16,6 +16,8 @@
 //   - the score panel and the menu box are filled with a light lavender,
 //     inside them the player names are little colored labels
 //   - the controls at the bottom, and our names under them
+//   - sprint 3: two more menu options to host or join a game over the
+//     network (the sockets and the thread are in net.c)
 // everything is centered, and we recompute the sizes every time we
 // draw, so if you resize the window the game follows
 
@@ -28,6 +30,7 @@
 #include "ui.h"
 #include "game.h"
 #include "bot.h"
+#include "net.h"
 
 // our color pairs (text color + background color)
 #define C_A      1   // player A
@@ -85,6 +88,8 @@ static int use_big;          // 1 if the big title fits
 static int title_sq;         // how many columns one square of the title takes (1 or 2)
 static int colors_ok;        // 1 if the terminal has colors
 static int in_box;           // 1 while we draw inside the score panel or the menu box
+static int net_mode;         // 1 during a network game
+static char net_me;          // in a network game, which player we are ('A' or 'B')
 
 // screen position of dot (r, c)
 #define DOT_Y(r) (TOP + (r) * STEP_Y)
@@ -458,6 +463,17 @@ static void leave_box(void)
     normal();
 }
 
+// the name we show for a player, depends on the mode
+static const char *player_name(const Game *g, char p)
+{
+    if (net_mode)
+        return p == net_me ? (p == 'A' ? "You (A)" : "You (B)")
+                           : (p == 'A' ? "Them (A)" : "Them (B)");
+    if (g->vs_bot)
+        return p == 'A' ? "You (A)" : "Bot (B)";
+    return p == 'A' ? "Player A" : "Player B";
+}
+
 static void draw_panel(const Screen *s)
 {
     const Game *g = &s->game;
@@ -472,10 +488,10 @@ static void draw_panel(const Screen *s)
     y++;
     // each score is a colored label with a space around the text
     color(C_A, 1);
-    mvprintw(y, x, " %-16s %5d ", g->vs_bot ? "You (A)" : "Player A", g->score[0]);
+    mvprintw(y, x, " %-16s %5d ", player_name(g, 'A'), g->score[0]);
     y += 2;
     color(C_B, 1);
-    mvprintw(y, x, " %-16s %5d ", g->vs_bot ? "Bot (B)" : "Player B", g->score[1]);
+    mvprintw(y, x, " %-16s %5d ", player_name(g, 'B'), g->score[1]);
     normal();
     y += 2;
 
@@ -485,7 +501,7 @@ static void draw_panel(const Screen *s)
         mvprintw(y, x, "*** GAME OVER ***");
         mvprintw(y + 1, x, "%s", s->over_text);
         normal();
-        mvprintw(y + 3, x, "enter: play again");
+        mvprintw(y + 3, x, net_mode ? "enter: back to menu" : "enter: play again");
         mvprintw(y + 4, x, "q: quit");
         leave_box();
         return;
@@ -494,10 +510,7 @@ static void draw_panel(const Screen *s)
     if (!board_is_full(&g->board)) {
         mvprintw(y, x, "Turn:  ");
         color(player_pair(g->current), 1);
-        if (g->vs_bot)
-            printw(g->current == 'B' ? " Bot (B) " : " You (A) ");
-        else
-            printw(" Player %c ", g->current);
+        printw(" %s ", player_name(g, g->current));
         normal();
     }
     y += 2;
@@ -557,7 +570,8 @@ static const char *move_error(MoveResult res)
 }
 
 // draws the line, remembers it as the last move and updates the message
-static void play_move(Screen *s, int r1, int c1, int r2, int c2)
+// gives back 1 if the line was drawn, 0 if the move was not allowed
+static int play_move(Screen *s, int r1, int c1, int r2, int c2)
 {
     char who = s->game.current;
     int done;
@@ -575,7 +589,7 @@ static void play_move(Screen *s, int r1, int c1, int r2, int c2)
     if (res != MOVE_OK) {
         s->message = move_error(res);
         s->message_is_warning = 1;
-        return;
+        return 0;
     }
 
     // remember who drew it, for the line colors
@@ -592,20 +606,24 @@ static void play_move(Screen *s, int r1, int c1, int r2, int c2)
         s->message = (done == 2) ? "2 boxes closed! Play again" : "Box closed! Play again";
     else
         s->message = NULL;
+    return 1;
 }
 
-// the menu with 2 options, you pick with up/down + enter (or 1 / 2)
-// returns 0 for two players, 1 for the bot, -1 if q was pressed
+// the menu with 4 options, you pick with up/down + enter (or 1 to 4)
+// returns 0 two players, 1 the bot, 2 host a network game,
+// 3 join a network game, -1 if q was pressed
+#define MENU_ITEMS 4
 static int menu(void)
 {
     int choice = 0, key, i, y, x;
-    const char *options[2] = { "Two players", "Play against the bot" };
+    const char *options[MENU_ITEMS] = { "Two players", "Play against the bot",
+                                        "Host a network game", "Join a network game" };
 
     while (1) {
         layout();
         // the title + the menu box + the help line + our names are about 20 rows,
         // we center that whole block on the screen
-        TITLE_Y = (LINES - ((use_big ? BIG_H : 3) + 2 + 9 + 4)) / 2;
+        TITLE_Y = (LINES - ((use_big ? BIG_H : 3) + 2 + 13 + 4)) / 2;
         if (TITLE_Y < 0)
             TITLE_Y = 0;
         clear_screen();
@@ -615,27 +633,29 @@ static int menu(void)
         y = TITLE_Y + (use_big ? BIG_H : 3) + 2;
         x = (COLS - 34) / 2;
 
-        draw_frame(y, x, 9, 34, C_TITLE);
+        draw_frame(y, x, 13, 34, C_TITLE);
         color(C_BG, 1);
         mvprintw(y + 1, x + 10, "Choose a mode");   // dark text on the lavender
         normal();
-        for (i = 0; i < 2; i++) {
+        for (i = 0; i < MENU_ITEMS; i++) {
             color(i == choice ? C_CURSOR : C_BG, i == choice);
             mvprintw(y + 3 + i * 2, x + 3, "  %d)  %-22s", i + 1, options[i]);
             normal();
         }
         leave_box();
         color(C_DIM, 0);
-        center(y + 10, "up/down: move   enter: start   q: quit");
+        center(y + 14, "up/down: move   enter: start   q: quit");
         color(C_LAST, 0);
-        center(y + 12 < LINES ? y + 12 : LINES - 1, CREDITS);
+        center(y + 16 < LINES ? y + 16 : LINES - 1, CREDITS);
         normal();
         refresh();
 
         key = getch();
-        if (key == KEY_UP || key == KEY_DOWN)
-            choice = 1 - choice;   // only 2 options so we just flip
-        else if (key == '1' || key == '2')
+        if (key == KEY_UP)
+            choice = (choice + MENU_ITEMS - 1) % MENU_ITEMS;   // wraps around to the bottom
+        else if (key == KEY_DOWN)
+            choice = (choice + 1) % MENU_ITEMS;
+        else if (key >= '1' && key < '1' + MENU_ITEMS)
             return key - '1';
         else if (key == '\n' || key == KEY_ENTER)
             return choice;
@@ -651,12 +671,14 @@ static int game_over(Screen *s)
     int key;
     const char *text;
 
-    if (g->score[0] > g->score[1])
-        text = g->vs_bot ? "You win!" : "Player A wins!";
-    else if (g->score[1] > g->score[0])
-        text = g->vs_bot ? "The bot wins!" : "Player B wins!";
-    else
+    if (g->score[0] == g->score[1])
         text = "It's a tie!";
+    else if (net_mode)   // over the network we say it from our side
+        text = ((g->score[0] > g->score[1]) == (net_me == 'A')) ? "You win!" : "They win!";
+    else if (g->score[0] > g->score[1])
+        text = g->vs_bot ? "You win!" : "Player A wins!";
+    else
+        text = g->vs_bot ? "The bot wins!" : "Player B wins!";
 
     s->message = NULL;
     s->over_text = text;   // draw_panel shows it in the panel
@@ -742,6 +764,231 @@ static int play_game(int vs_bot)
     return game_over(&s);
 }
 
+// ---------------- sprint 3: network game ----------------
+
+// a simple screen with the title and a box of text lines in the middle,
+// used while we wait for the other player. gives back the row under the
+// last line, in case we want to type something there
+static int info_screen(const char *lines[], int n, int *box_x)
+{
+    int i, y, x, w = 52;
+
+    layout();
+    TITLE_Y = (LINES - ((use_big ? BIG_H : 3) + 2 + n + 6)) / 2;
+    if (TITLE_Y < 0)
+        TITLE_Y = 0;
+    clear_screen();
+    draw_title();
+
+    y = TITLE_Y + (use_big ? BIG_H : 3) + 2;
+    x = (COLS - w) / 2;
+    if (x < 0) x = 0;
+    draw_frame(y, x, n + 5, w, C_TITLE);
+    for (i = 0; i < n; i++) {
+        color(C_BG, i == 0);   // the first line is the heading, in bold
+        mvprintw(y + 1 + i + (i > 0), x + 3, "%s", lines[i]);
+    }
+    leave_box();
+    *box_x = x + 3;
+    return y + 2 + n;
+}
+
+// one network game. the main thread (this one) draws the screen and
+// reads our keys, while the thread from net.c listens for the other
+// player's moves. we check for their moves every 0.1 seconds
+static int play_net_game(NetLink *link, char me)
+{
+    Screen s;
+    Move m;
+    int key, r, result;
+    const char *waiting = "Waiting for their move...";
+    const char *your_turn = "Your turn, pick the first dot";
+
+    memset(&s, 0, sizeof(s));
+    game_init(&s.game, 0);    // two human players, one on each computer
+    s.last_r1 = -1;
+    s.last_by = 'A';
+    net_mode = 1;
+    net_me = me;
+    timeout(100);             // getch gives up after 0.1s so we can check the network
+
+    while (!board_is_full(&s.game.board)) {
+
+        // play every move the other player sent us
+        while ((r = net_poll_move(link, &m)) == 1)
+            if (s.game.current != me)   // only accept it if it really is their turn
+                play_move(&s, m.r1, m.c1, m.r2, m.c2);
+
+        if (r == -1) {   // they closed the game
+            s.message = "The other player left";
+            s.message_is_warning = 1;
+            draw_all(&s);
+            timeout(-1);
+            getch();
+            net_mode = 0;
+            return 1;
+        }
+
+        // the message in the panel follows whose turn it is
+        if (s.game.current != me) {
+            s.message = waiting;
+            s.message_is_warning = 0;
+            s.picked = 0;
+        } else if (s.message == waiting || s.message == NULL) {
+            s.message = your_turn;
+            s.message_is_warning = 0;
+        }
+
+        draw_all(&s);
+        key = getch();
+        if (key == ERR)
+            continue;   // no key in the last 0.1s, go check the network again
+
+        if (key == KEY_UP && s.cur_r > 0) s.cur_r--;
+        else if (key == KEY_DOWN && s.cur_r < DOT_ROWS - 1) s.cur_r++;
+        else if (key == KEY_LEFT && s.cur_c > 0) s.cur_c--;
+        else if (key == KEY_RIGHT && s.cur_c < DOT_COLS - 1) s.cur_c++;
+        else if (key == 'q' || key == 'Q') {
+            net_mode = 0;
+            timeout(-1);
+            return 0;
+        }
+        else if (s.game.current != me)
+            continue;   // not our turn, we can move the cursor but not play
+        else if (key == 27 || key == KEY_BACKSPACE || key == 127) {
+            s.picked = 0;
+            s.message = your_turn;
+        }
+        else if (key == '\n' || key == KEY_ENTER || key == ' ') {
+            if (!s.picked) {
+                s.picked = 1;
+                s.pick_r = s.cur_r;
+                s.pick_c = s.cur_c;
+                s.message = "Now pick the second dot";
+                s.message_is_warning = 0;
+            } else if (s.pick_r == s.cur_r && s.pick_c == s.cur_c) {
+                s.picked = 0;
+                s.message = your_turn;
+            } else {
+                s.picked = 0;
+                m.r1 = s.pick_r; m.c1 = s.pick_c;
+                m.r2 = s.cur_r;  m.c2 = s.cur_c;
+                // we play it here first, and only send it if it was allowed
+                if (play_move(&s, m.r1, m.c1, m.r2, m.c2))
+                    net_send_move(link, &m);
+            }
+        }
+    }
+
+    timeout(-1);
+    result = game_over(&s);
+    net_mode = 0;
+    return result;
+}
+
+// we wait for the other player to connect to us, then we play as A
+static int host_game(void)
+{
+    char ip[128], ip_line[160], port_line[64];
+    const char *lines[5];
+    int listen_fd, fd = -1, key, bx, result;
+    NetLink link;
+
+    listen_fd = net_listen(NET_PORT);
+    if (listen_fd < 0) {
+        lines[0] = "Could not open the port";
+        lines[1] = "Is another game already hosting?";
+        lines[2] = "press any key";
+        info_screen(lines, 3, &bx);
+        refresh();
+        getch();
+        return 1;
+    }
+
+    net_my_ip(ip, sizeof(ip));
+    snprintf(ip_line, sizeof(ip_line), "Your IP: %s", ip);
+    snprintf(port_line, sizeof(port_line), "Port:    %d", NET_PORT);
+    lines[0] = "Hosting a network game (you are A)";
+    lines[1] = ip_line;
+    lines[2] = port_line;
+    lines[3] = "Waiting for the other player...";
+    lines[4] = "q: cancel";
+
+    while (fd < 0) {
+        info_screen(lines, 5, &bx);
+        refresh();
+        fd = net_accept(listen_fd, 200);   // wait up to 0.2s for them
+        timeout(0);                        // then check q without waiting
+        key = getch();
+        timeout(-1);
+        if (fd < 0 && (key == 'q' || key == 'Q')) {
+            close(listen_fd);
+            return 1;
+        }
+    }
+    close(listen_fd);   // we only want one player, so we stop listening
+
+    if (net_start(&link, fd) != 0) {
+        close(fd);
+        return 1;
+    }
+    result = play_net_game(&link, 'A');
+    net_stop(&link);
+    return result;
+}
+
+// we type the host's ip, connect, and play as B
+static int join_game(void)
+{
+    char ip[64] = "", msg[96];
+    const char *lines[4];
+    int fd, y, bx, result;
+    NetLink link;
+
+    lines[0] = "Join a network game (you are B)";
+    lines[1] = "Type the host's IP and press enter";
+    lines[2] = "(leave it empty to go back)";
+    lines[3] = "IP: ";
+    y = info_screen(lines, 4, &bx);
+
+    // we show what the player types, inside the box
+    in_box = 1;
+    color(C_BG, 1);
+    echo();
+    curs_set(1);
+    mvgetnstr(y - 1, bx + 4, ip, sizeof(ip) - 1);
+    noecho();
+    curs_set(0);
+    leave_box();
+    if (ip[0] == '\0')
+        return 1;
+
+    snprintf(msg, sizeof(msg), "Connecting to %s...", ip);
+    lines[0] = msg;
+    info_screen(lines, 1, &bx);
+    refresh();
+
+    fd = net_connect(ip, NET_PORT);
+    if (fd < 0) {
+        snprintf(msg, sizeof(msg), "Could not connect to %s", ip);
+        lines[0] = msg;
+        lines[1] = "Is the other game hosting?";
+        lines[2] = "press any key";
+        info_screen(lines, 3, &bx);
+        refresh();
+        getch();
+        return 1;
+    }
+
+    if (net_start(&link, fd) != 0) {
+        close(fd);
+        return 1;
+    }
+    result = play_net_game(&link, 'B');
+    net_stop(&link);
+    return result;
+}
+
 // makes sure ncurses knows our terminal can do colors
 static void fix_term(void)
 {
@@ -789,7 +1036,12 @@ int ui_run(void)
         mode = menu();
         if (mode == -1)
             break;
-        again = play_game(mode);
+        if (mode == 2)
+            again = host_game();
+        else if (mode == 3)
+            again = join_game();
+        else
+            again = play_game(mode);
     }
 
     endwin();               // give the terminal back to normal
