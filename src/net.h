@@ -35,8 +35,14 @@ int net_listen(int port);
 // gives back their socket, or -1 if nobody came yet
 int net_accept(int listen_fd, int timeout_ms);
 
-// connects to the host at this ip, gives back the socket or -1
-int net_connect(const char *ip, int port);
+// starts connecting to the host at this ip without waiting
+// gives back the socket, or -1 if the ip is wrong or it failed right away
+int net_connect_start(const char *ip, int port);
+
+// waits up to timeout_ms for the connection started above
+// gives back 1 = connected, 0 = still trying, -1 = failed
+// (we wait in small steps so the player can still press q)
+int net_connect_wait(int fd, int timeout_ms);
 
 // writes our own ip address(es) in buf, so the host can tell it to the other player
 void net_my_ip(char *buf, int size);

@@ -942,7 +942,7 @@ static int join_game(void)
 {
     char ip[64] = "", msg[96];
     const char *lines[4];
-    int fd, y, bx, result;
+    int fd, y, bx, result, tries, r = 0, key;
     NetLink link;
 
     lines[0] = "Join a network game (you are B)";
@@ -965,10 +965,30 @@ static int join_game(void)
 
     snprintf(msg, sizeof(msg), "Connecting to %s...", ip);
     lines[0] = msg;
-    info_screen(lines, 1, &bx);
-    refresh();
+    lines[1] = "q: cancel";
 
-    fd = net_connect(ip, NET_PORT);
+    // we try for up to 10 seconds, in steps of 0.2s so q still works
+    fd = net_connect_start(ip, NET_PORT);
+    for (tries = 0; fd >= 0 && tries < 50; tries++) {
+        info_screen(lines, 2, &bx);
+        refresh();
+        r = net_connect_wait(fd, 200);
+        if (r == 1)
+            break;   // connected
+        timeout(0);  // check q without waiting
+        key = getch();
+        timeout(-1);
+        if (r == -1 || key == 'q' || key == 'Q') {
+            close(fd);
+            fd = -1;
+            if (r != -1)
+                return 1;   // they pressed q, back to the menu
+        }
+    }
+    if (fd >= 0 && tries == 50) {   // 10 seconds and still nothing
+        close(fd);
+        fd = -1;
+    }
     if (fd < 0) {
         snprintf(msg, sizeof(msg), "Could not connect to %s", ip);
         lines[0] = msg;
@@ -1011,8 +1031,7 @@ static void fix_term(void)
         setenv("TERM", prog ? "xterm-256color" : "linux", 1);
         return;
     }
-    // the mac terminal can be set to say "xterm" or "ansi" even tho it
-    // does 256 colors, so we tell ncurses the truth
+    // the mac terminal can be set to say "xterm" or "ansi" even tho it does 256 colors, so we tell ncurses the truth
     if (prog && (strcmp(term, "xterm") == 0 || strcmp(term, "xterm-color") == 0 ||
                  strcmp(term, "ansi") == 0 || strcmp(term, "vt100") == 0 ||
                  strcmp(term, "dumb") == 0))

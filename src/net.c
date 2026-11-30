@@ -8,6 +8,8 @@
 #include <unistd.h>
 #include <signal.h>
 #include <poll.h>
+#include <fcntl.h>
+#include <errno.h>
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -52,7 +54,7 @@ int net_accept(int listen_fd, int timeout_ms)
     return accept(listen_fd, NULL, NULL);
 }
 
-int net_connect(const char *ip, int port)
+int net_connect_start(const char *ip, int port)
 {
     int fd;
     struct sockaddr_in addr;
@@ -66,11 +68,36 @@ int net_connect(const char *ip, int port)
     fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0)
         return -1;
-    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+
+    // a normal connect can block for more than a minute if the ip is wrong,
+    // and then the player is stuck. so we make the socket non-blocking:
+    // connect returns right away and we check on it with poll
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0 && errno != EINPROGRESS) {
         close(fd);
         return -1;
     }
     return fd;
+}
+
+int net_connect_wait(int fd, int timeout_ms)
+{
+    struct pollfd p;
+    int err = 0;
+    socklen_t len = sizeof(err);
+
+    p.fd = fd;
+    p.events = POLLOUT;   // the socket becomes writable when connect is done
+    if (poll(&p, 1, timeout_ms) == 0)
+        return 0;         // not yet
+
+    // connect finished, but did it work? SO_ERROR tells us
+    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) < 0 || err != 0)
+        return -1;
+
+    // connected, put the socket back to normal (blocking) for recv and send
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) & ~O_NONBLOCK);
+    return 1;
 }
 
 void net_my_ip(char *buf, int size)
